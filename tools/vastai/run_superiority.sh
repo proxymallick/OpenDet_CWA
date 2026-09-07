@@ -8,7 +8,10 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 MATRIX="${REPO_ROOT}/configs/experiments/superiority_matrix.json"
 OUTPUT_ROOT="${ODCWA_OUTPUT_ROOT:-/workspace/odcwa-results}"
 RESULT_ROOT="${OUTPUT_ROOT}/superiority"
-PYTHON_BIN="${ODCWA_PYTHON:-python}"
+PYTHON_BIN="${ODCWA_PYTHON:-/venv/opendet_cwa/bin/python}"
+if [[ ! -x "${PYTHON_BIN}" ]]; then
+    PYTHON_BIN="python"
+fi
 
 variant_field() {
     local variant="$1" field="$2"
