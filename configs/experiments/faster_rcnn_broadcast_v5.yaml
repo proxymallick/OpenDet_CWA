@@ -1,0 +1,12 @@
+_BASE_: "../faster_rcnn_R_50_FPN_3x_opendet.yaml"
+
+# Historical repeated-point, label-independent loss.
+MODEL:
+  ROI_HEADS:
+    SPECTRAL_NORM: True
+ANCHORLOSS:
+  ENABLED: True
+  CLASS_SPECIFIC: False
+  WEIGHT: 0.00017
+  VALUE: 5.0
+  CENTERED: False

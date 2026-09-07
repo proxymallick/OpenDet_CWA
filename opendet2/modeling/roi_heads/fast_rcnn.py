@@ -159,6 +159,7 @@ class CosineFastRCNNOutputLayers(FastRCNNOutputLayers):
         *args,
         scale: int = 20,
         vis_iou_thr: float = 1.0,
+        use_spectral_norm: bool = True,
         **kargs,
 
     ):
@@ -168,8 +169,10 @@ class CosineFastRCNNOutputLayers(FastRCNNOutputLayers):
         #self.cls_score = nn.Linear(
         #    self.cls_score.in_features, self.num_classes + 1, bias=False)
 
-        self.cls_score = spectral_norm( nn.Linear(self.cls_score.in_features, self.num_classes + 1, bias=False))
-        # Apply spectral normalization to the linear layer
+        classifier = nn.Linear(
+            self.cls_score.in_features, self.num_classes + 1, bias=False)
+        self.cls_score = spectral_norm(classifier) if use_spectral_norm else classifier
+        self.use_spectral_norm = use_spectral_norm
 
         nn.init.normal_(self.cls_score.weight, std=0.01)
         # scaling factor
@@ -181,6 +184,7 @@ class CosineFastRCNNOutputLayers(FastRCNNOutputLayers):
         ret = super().from_config(cfg, input_shape)
         ret['scale'] = cfg.MODEL.ROI_HEADS.COSINE_SCALE
         ret['vis_iou_thr'] = cfg.MODEL.ROI_HEADS.VIS_IOU_THRESH
+        ret['use_spectral_norm'] = cfg.MODEL.ROI_HEADS.SPECTRAL_NORM
         return ret
 
     def forward(self, feats):
@@ -198,15 +202,14 @@ class CosineFastRCNNOutputLayers(FastRCNNOutputLayers):
         x_norm = torch.norm(cls_x, p=2, dim=1).unsqueeze(1).expand_as(cls_x)
         x_normalized = cls_x.div(x_norm + 1e-5)
         
-        # normalize weight
-        temp_norm = (
-            torch.norm(self.cls_score.weight.data, p=2, dim=1)
-            .unsqueeze(1)
-            .expand_as(self.cls_score.weight.data)
-        )
-        self.cls_score.weight.data = self.cls_score.weight.data.div(
-            temp_norm + 1e-5
-        )
+        # Match official OpenDet when SN is disabled. Under SN, its registered
+        # pre-hook supplies weight_orig / sigma immediately before the linear
+        # operation, so the historical temporary row normalization was inert.
+        if not self.use_spectral_norm:
+            temp_norm = torch.norm(
+                self.cls_score.weight.data, p=2, dim=1, keepdim=True)
+            self.cls_score.weight.data = self.cls_score.weight.data.div(
+                temp_norm + 1e-5)
         cos_dist = self.cls_score(x_normalized)
         scores = self.scale * cos_dist
         proposal_deltas = self.bbox_pred(reg_x)
@@ -274,7 +277,12 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
         ic_loss_queue_iou_thr,
         ic_loss_queue_tau,
         ic_loss_weight,
-        
+        anchor_class_specific=False,
+        anchor_enabled=True,
+        anchor_weight=0.00017,
+        anchor_value=5.0,
+        anchor_centered=False,
+
         **kargs
     ):
         super().__init__(*args, **kargs)
@@ -294,7 +302,15 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
 
         self.encoder = MLP(self.cls_score.in_features, ic_loss_out_dim)
         self.ic_loss_loss = ICLoss(tau=ic_loss_queue_tau,num_known_classes = self.num_known_classes)
-        self.anchor_loss = AnchorwCrossEntropyLoss(loss_weight=0.1, anchor_weight = 0.017, num_classes = self.num_classes)
+        self.anchor_enabled = anchor_enabled
+        self.anchor_weight = anchor_weight
+        self.anchor_loss = AnchorwCrossEntropyLoss(
+            num_classes=self.num_classes,
+            num_known_classes=self.num_known_classes,
+            class_specific=anchor_class_specific,
+            anchor_value=anchor_value,
+            centered=anchor_centered,
+        )
         self.ic_loss_out_dim = ic_loss_out_dim
         self.ic_loss_queue_size = ic_loss_queue_size
         self.ic_loss_in_queue_size = ic_loss_in_queue_size
@@ -331,6 +347,12 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
             "ic_loss_queue_tau": cfg.ICLOSS.TEMPERATURE,
             "ic_loss_weight": cfg.ICLOSS.WEIGHT,
 
+            "anchor_class_specific": getattr(cfg, "ANCHORLOSS", None) is not None and cfg.ANCHORLOSS.CLASS_SPECIFIC,
+            "anchor_enabled": cfg.ANCHORLOSS.ENABLED,
+            "anchor_weight": cfg.ANCHORLOSS.WEIGHT,
+            "anchor_value": cfg.ANCHORLOSS.VALUE,
+            "anchor_centered": cfg.ANCHORLOSS.CENTERED,
+
         })
         return ret
 
@@ -348,9 +370,11 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
         x_norm = torch.norm(cls_x, p=2, dim=1).unsqueeze(1).expand_as(cls_x)
         x_normalized = cls_x.div(x_norm + 1e-5)
 
-        # normalize weight
-        temp_norm = (torch.norm(self.cls_score.weight.data, p=2, dim=1).unsqueeze(1).expand_as(self.cls_score.weight.data))
-        self.cls_score.weight.data = self.cls_score.weight.data.div(temp_norm + 1e-5)
+        if not self.use_spectral_norm:
+            temp_norm = torch.norm(
+                self.cls_score.weight.data, p=2, dim=1, keepdim=True)
+            self.cls_score.weight.data = self.cls_score.weight.data.div(
+                temp_norm + 1e-5)
 
         cos_dist = self.cls_score(x_normalized)
 
@@ -391,14 +415,14 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
         return {"loss_cls_ic": self.ic_loss_weight * decay_weight * loss_ic_loss}
 
     def get_anchor_loss(self, scores,gt_classes):
-        
-        storage = get_event_storage()
+        if not self.anchor_enabled:
+            return {"loss_anchor": scores.sum() * 0.0}
         '''if storage.iter < 20000:
             loss_anchor = self.anchor_loss.forward(scores,gt_classes)
         else:
             loss_anchor = scores.new_tensor(0.0)'''
         loss_anchor = self.anchor_loss.forward(scores,gt_classes)
-        return {"loss_anchor": 0.1 *  loss_anchor}
+        return {"loss_anchor": self.anchor_weight * loss_anchor}
 
     @torch.no_grad()
     def _dequeue_and_enqueue(self, feat, gt_classes, ious, iou_thr=0.7):

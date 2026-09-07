@@ -1,0 +1,427 @@
+\documentclass{article}
+\usepackage[preprint,nonatbib]{neurips_2023}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsfonts,amsthm,booktabs,graphicx,microtype,url}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\newcommand{\E}{\mathbb E}
+\newcommand{\R}{\mathbb R}
+\newcommand{\sg}{\operatorname{sg}}
+\newcommand{\softmax}{\operatorname{softmax}}
+\newcommand{\argmin}{\operatorname*{arg\,min}}
+\newcommand{\argmax}{\operatorname*{arg\,max}}
+\makeatletter
+\newcommand{\tableinput}[1]{\@@input #1 }
+\renewcommand{\@noticestring}{Research draft. September 7, 2026.}
+\makeatother
+\input{results/macros}
+\title{When Anchor Geometry Cannot Separate:\\An Implementation-Faithful Analysis of OD-CWA\\
+\large Revised theoretical companion with experimental results, v3.0}
+\author{Prakash Mallick\\\texttt{prakash.mallick@cba.com.au}}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Does an anchor regularizer justify geometric guarantees for open-set object detection? We study this question for OD-CWA by connecting the actual loss implementation, classifier parameterization, and trained-model measurements. First, the default repeated-point Sinkhorn construction is label-independent, while its class-specific correction is an ordinary Euclidean point-anchor loss. Second, the spectral-normalization forward hook imposes a score-norm constraint that earlier cosine-head analyses miss. We derive a necessary feasibility condition for disjoint anchor balls and show that the released anchor scale violates it: the trained head forces every correct-anchor distance to be at least \RadiusLower, although the separation argument requires a radius below $7.071$. A completed 160,000-iteration, seed-42 Faster R-CNN run yields known/unknown AP of $64.05/15.78$ on VOC--COCO with 20,000 added images, but its known-distance 95th percentile is \RawRadius, giving a negative separation gap of \RawGap. Auditing 33 saved checkpoint files confirms the same obstruction throughout the saved trajectory. A post-hoc centering analysis attributes \OffsetEnergy\% of mean normalized squared anchor-distance energy to a shared score offset, while separation remains unverified after its removal. These results support a narrower contribution: an auditable framework for identifying when geometric explanations are incompatible with an implemented detector, not a proof that this training run improves a baseline or certifies unknown rejection.
+\end{abstract}
+
+\section{Introduction}
+Open-set object detectors must localize known objects while avoiding confident known-class predictions on novel objects. OpenDet introduces contrastive feature learning and an unknown-probability objective to address this problem~\cite{han2022}. OD-CWA adds spectral normalization and a Class Wasserstein Anchor (CWA) regularizer~\cite{mallick2024}. An appealing explanation is that compact known-class clusters leave separable regions for unknown objects. However, a geometric argument is relevant to a deployed detector only if its distance, vector space, feasible score range, and decision rule agree with the implementation.
+
+We test this agreement rather than assuming it. The investigation combines algebraic reductions, execution of the actual classifier forward body and loss modules, a completed class-specific training run, and post-training measurements. The results expose two distinct obstacles. The historical default regularizer does not condition on the class label. Even after adding class conditioning, the chosen raw anchors lie too far from the spectrally constrained score region for the usual disjoint-ball argument to apply. Thus correcting label dependence does not by itself repair the proposed explanation.
+
+\paragraph{Contributions and scope.}
+Our principal result is a necessary score-scale/anchor-scale compatibility condition, instantiated using the trained spectral-normalization buffers (Section~\ref{sec:feasibility}). We also derive the default objective's label-independent reduction and a score-offset decomposition that explains why raw anchor distance can be dominated by a component invisible to softmax (Sections~\ref{sec:objectives}--\ref{sec:gauge}). Empirically, we report all eight final detection evaluations, audit 33 checkpoint files, measure 803,820 matched proposals, and add image-cluster bootstrap intervals, radius sensitivity, and actual-logit cross-entropy diagnostics (Section~\ref{sec:experiments}). Finally, we specify the extra assumptions needed for an open-set error bound and distinguish them from the evidence actually available (Section~\ref{sec:bound}). Auxiliary loss identities and numerical implementation checks are in the appendices.
+
+This is an implementation-faithful theoretical and empirical audit of one method, not a new state-of-the-art detector. The elementary inequalities are not claimed as new mathematical tools; their combination identifies a concrete incompatibility that is missed by the earlier companion note. The newly trained class-specific variant is distinct from the default loss used for the original paper's results. One seed without a matched baseline cannot establish an improvement, causal attribution, or reproducibility across training seeds.
+
+\section{What objective and classifier are actually implemented?}
+\label{sec:objectives}
+\paragraph{Spaces and indices.}
+The Faster R-CNN model uses proposal features $F\in\R^{1024}$, normalized contrastive embeddings $z\in\R^{128}$, and classifier scores $L\in\R^D$. These are different spaces. The configuration has $K=20$ known training classes and $D=82$ classifier outputs, indexed $0,\ldots,81$. Unknown is output $80$; background is output $81$. Slots $20,\ldots,79$ are not known VOC training classes. A theorem about the contrastive embeddings does not automatically apply to scores or to the detector's localization pipeline.
+
+The fixed anchors are
+\begin{equation}
+ A_y=2v e_y-v\mathbf1,\qquad v=5,\quad y=0,\ldots,D-1.
+ \label{eq:anchors}
+\end{equation}
+They satisfy $\|A_y\|=v\sqrt D$ and $\|A_y-A_j\|=2v\sqrt2$ for $j\ne y$. They are equidistant but not centered at the origin. The CWA reduction includes only proposals whose labels are in $0,\ldots,19$.
+
+\subsection{Two CWA paths, neither a non-trivial class-conditioned transport problem}
+Let $S_\varepsilon(P,Q)=\mathrm{OT}_\varepsilon(P,Q)-\frac12\mathrm{OT}_\varepsilon(P,P)-\frac12\mathrm{OT}_\varepsilon(Q,Q)$ denote the ideal debiased entropic transport value. We use Euclidean ground cost $c(x,y)=\|x-y\|_2$; GeomLoss's \texttt{p=1} means this norm, not coordinatewise $L_1$~\cite{feydy2019,geomloss}. The entropy or KL convention changes some fixed-mass constants, not the location gradients below.
+
+\begin{proposition}[Singleton and repeated-singleton reductions]
+\label{prop:reduction}
+For ideal Euclidean cost and exact optimization,
+\begin{align}
+ S_\varepsilon(\delta_L,\delta_{A_y})&=\|L-A_y\|_2,\label{eq:dirac}\\
+ S_\varepsilon(\delta_L,Q_A)&=D^{-1}\sum_{j=0}^{D-1}\|L-A_j\|_2+C_\varepsilon,
+ \qquad Q_A=D^{-1}\sum_j\delta_{A_j},\label{eq:default}
+\end{align}
+where $C_\varepsilon$ is independent of $L$ and its label. Representing $\delta_L$ as $D$ identical equally weighted points preserves this location dependence. Consequently, away from anchors, the default gradient is the average of all anchor-directed unit gradients, not the gradient toward $A_y$.
+\end{proposition}
+\begin{proof}
+Two singletons have the unique unit-mass plan; their self-costs are zero. For a singleton against $Q_A$, the marginal constraint fixes the mass arriving at every anchor. Thus the location-dependent cross-cost is the average distance. The singleton self-term and entropy terms have no location dependence, and the $Q_A$ self-term is fixed. With repeated identical rows, all row costs coincide; entropy selects the product allocation, giving the same location-dependent average.
+\end{proof}
+
+The released default builds $(n,D,D)$ tensors, repeats each proposal score $D$ times, compares to all $D$ anchors, and broadcasts the returned scalar before label gathering. Equation~\eqref{eq:default} explains its label independence. Indeed, the ideal default objective is convex and permutation-invariant; for $D\ge3$ its unique minimizer is the all-anchor centroid $\bar A=(2v/D-v)\mathbf1$. To see this, the sum of distances is strictly convex for noncollinear anchors, and symmetry forces its unique minimizer onto the diagonal, where differentiating gives this centroid. Other losses can still separate classes; the statement concerns the anchor term alone. Changing blur changes a constant in this ideal fixed-anchor location objective, so it is not a mechanism for introducing class-specific attraction.
+
+The new \texttt{CLASS\_SPECIFIC=True} path computes \texttt{torch.cdist} and gathers the ground-truth anchor distance. It implements Eq.~\eqref{eq:dirac} directly, up to floating-point error. It has no non-trivial transport plan and no blur parameter. The distinction matters when interpreting it relative to class-anchor clustering~\cite{miller2021}: its mechanism is distance regularization, not distribution matching. Numerical GeomLoss outputs should not be equated exactly with Eq.~\eqref{eq:dirac}; cost flooring and finite solver effects are documented in Appendix~\ref{app:numerics}.
+
+\paragraph{Effective loss scale.}
+For the trained Faster R-CNN variant, the actual objective includes
+\begin{equation}
+ \mathcal L_{\rm det}+0.00017\,\operatorname{mean}_{i:y_i<K}\|L_i-A_{y_i}\|
+ +\mathcal L_{\rm UP}+0.21(1-t/160000)\mathcal L_{\rm IC}.
+ \label{eq:objective}
+\end{equation}
+Here $\mathcal L_{\rm det}$ comprises classification, box-regression and RPN terms. The CWA coefficient is the product $0.017\times0.1\times0.1$ across the loss and head wrappers, not $0.017$ alone. The UPL weight is one after iteration 100. These details preclude treating this run as an otherwise identical reproduction of every historical ablation.
+
+\subsection{The spectral-normalization hook determines the forward map}
+\label{sec:head}
+Let $W_o$ be the stored \texttt{weight\_orig}, and $u,v_s$ the stored power-iteration vectors. At evaluation define $\widehat\sigma=u^\top W_o v_s>0$, $B=W_o/\widehat\sigma$, and $s=\|B\|_2$. The executed head is
+\begin{equation}
+ L(F)=aB\frac{F}{\|F\|+\epsilon_F},\qquad a=20,\quad \epsilon_F=10^{-5}.
+ \label{eq:head}
+\end{equation}
+Although the forward body first row-normalizes \texttt{weight.data}, the registered PyTorch spectral-normalization pre-hook replaces that tensor before the linear operation~\cite{pytorchsn}. Therefore the forward scores are \emph{not} generally row-normalized cosine similarities. The spectral divisor remains in the executed map; it is not canceled by subsequent row normalization. A finite power estimate also does not imply $s=1$ exactly; we compute $s$ from each saved checkpoint rather than assume it.
+
+\begin{lemma}[Score norm and local feature regularity]
+\label{lem:score}
+For the fixed head in Eq.~\eqref{eq:head}, $\|L(F)\|\le as$. If $\|F\|,\|G\|\ge\rho>0$, then
+\begin{equation}
+ \|L(F)-L(G)\|\le\frac{2as}{\rho+\epsilon_F}\|F-G\|.
+ \label{eq:lip}
+\end{equation}
+\end{lemma}
+\begin{proof}
+The normalized feature has norm at most one. For the second result, add and subtract $G/(\|F\|+\epsilon_F)$, use the reverse triangle inequality, and bound $\|G\|/(\|G\|+\epsilon_F)\le1$. Multiplication by $aB$ gives the result.
+\end{proof}
+This is an upper bound at a fixed checkpoint, not a lower-distance bound or an optimization theorem. Different inputs can still have identical scores.
+
+\section{A feasibility obstruction and a softmax-invariant diagnostic}
+\label{sec:feasibility}
+The standard anchor argument says that if $\|L-A_y\|\le r$ and $\Delta=\min_{y\ne j}\|A_y-A_j\|>2r$, then $\|L-A_j\|\ge\Delta-r>r$. This follows from the triangle inequality. It is a sufficient condition for separation, not a statement that training reaches such an $r$. Before measuring $r$, we can test whether reaching it is even possible.
+
+\begin{theorem}[Necessary score-scale/anchor-scale compatibility]
+\label{thm:feasibility}
+Suppose all scores satisfy $\|L\|\le as$ and anchors are given by Eq.~\eqref{eq:anchors}. Every own-anchor distance satisfies
+\begin{equation}
+ \|L-A_y\|\ge R_{\min}:=\max\{0,v\sqrt D-as\}.
+ \label{eq:radiusfloor}
+\end{equation}
+If $as\le v(\sqrt D-\sqrt2)$, no score can have own-anchor distance strictly below $\Delta/2=v\sqrt2$. In particular, a nonempty collection cannot satisfy the sufficient condition $\Delta>2r$.
+\end{theorem}
+\begin{proof}
+Reverse triangle inequality gives $\|L-A_y\|\ge\|A_y\|-\|L\|\ge v\sqrt D-as$. Distances are nonnegative. Substituting the stated scale condition gives $R_{\min}\ge v\sqrt2$.
+\end{proof}
+
+For $D=82,v=5,a=20$, impossibility holds whenever $s\le1.910293$. With exact unit spectral norm, $R_{\min}=25.277$ while the required radius is below $7.071$. The trained value is $s=\EffectiveSN$, giving $R_{\min}=\RadiusLower$. The obstruction is thus not a small numerical violation. It holds for \emph{all} possible features at that checkpoint, not only sampled test proposals. Conversely, exceeding the threshold only removes this obstruction: the actual score set may be much smaller than its enclosing ball, and class separation still need not occur.
+
+The theorem does not say that this detector cannot classify known objects, detect unknowns, or improve another model. It rules out one particular explanation based on raw disjoint anchor balls. This distinction is essential when a detector performs reasonably despite violating a proposed geometric hypothesis.
+
+\subsection{Shared offset versus discriminative geometry}
+\label{sec:gauge}
+Let $P=I-\mathbf1\mathbf1^\top/D$, $\bar L=D^{-1}\mathbf1^\top L$, and $c_A=2v/D-v$. Orthogonal decomposition gives
+\begin{equation}
+ \|L-A_y\|^2=\|PL-PA_y\|^2+D(\bar L-c_A)^2.
+ \label{eq:offset}
+\end{equation}
+Moreover,
+\begin{equation}
+ \softmax(PL)=\softmax(L),\qquad
+ \|L-A_j\|^2-\|L-A_y\|^2=4v(L_y-L_j).
+ \label{eq:ordering}
+\end{equation}
+These identities follow by expanding the squares and using $A_y-A_j=2v(e_y-e_j)$. Thus nearest-anchor classification among known anchors equals $\argmax_{y<K}L_y$; common score offset affects absolute anchor distances but neither this ordering nor softmax. Centering both scores and anchors preserves pairwise anchor distances while removing the second term of Eq.~\eqref{eq:offset}. The centered anchors have norm $2v\sqrt{1-1/D}$ rather than $v\sqrt D$.
+
+We use centering only as a \emph{post-hoc diagnostic}, with no weights, detections, or thresholds in the evaluated detector changed. It is not a newly trained method or evidence of improved AP. Equation~\eqref{eq:offset} suggests a design hypothesis: anchor scale and score offset should be chosen jointly with the classifier constraint. Retraining a centered or rescaled loss is needed to test that hypothesis. Here centering reduces measured distances but still does not achieve $\Delta>2r$.
+
+\section{Experiments: performance and falsifiable geometry checks}
+\label{sec:experiments}
+\subsection{Training and evaluation protocol}
+We trained the class-specific Faster R-CNN ResNet-50/FPN variant for 160,000 iterations, seed 42, initialized from the configured MSRA ImageNet backbone. Training used VOC 2007 \texttt{train} plus VOC 2012 \texttt{trainval}, a total batch of 8 images, SGD with momentum $0.9$, weight decay $10^{-4}$, and mixed precision on four RTX 3060 12-GB GPUs. The learning rate was $0.01$, with 200-iteration warmup and factor-$0.1$ drops at 42,000 and 58,000 iterations. These are the \emph{resolved} settings: the run length was extended to 160,000 without proportionally extending the decay milestones. This schedule is disclosed, not silently treated as a standard matched 160k schedule.
+
+Training used Python 3.8.20, PyTorch 2.0.1+cu117 and NumPy 1.23.5. The recorded environment contained GeomLoss 0.3.1, while historical numerical-loss checks use 0.2.5; the trained class-specific CWA path uses \texttt{cdist} and does not call GeomLoss. Final weights were evaluated on all eight configured splits. There was no intermediate test-set checkpoint selection: evaluation period was zero and the final checkpoint was used. The earlier smoke and aborted random-seed jobs are excluded. Appendix~\ref{app:repro} specifies artifacts and reproduction commands.
+
+\begin{table}[t]
+\centering
+\caption{Completed class-specific run (seed 42). AP is measured at IoU 0.5 and reported in percent; WI is the repository's percentage measure at known recall 0.8. T1 labels show known/total class counts; T2 labels show added COCO image counts. No matched baseline or seed uncertainty is available.}
+\label{tab:det}
+\begin{tabular}{lrrrr}
+\toprule
+Evaluation split & $AP_K\uparrow$ & $AP_U\uparrow$ & AOSE$\downarrow$ & WI$\downarrow$\\
+\midrule
+\tableinput{results/detection_rows.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:det} reports the evaluator's \texttt{AP@K}, \texttt{AP@U}, AOSE, and WI outputs, rather than its aggregate \texttt{mAP} across all registered slots. On VOC 2007, no unknown category is evaluated, so $AP_U$ is omitted: the evaluator's last-class value is not a meaningful unknown AP there. The T2 results show declining $AP_K$ and increasing AOSE/WI as more unknown images are included. Counts across different-sized test sets are not normalized error probabilities. These observations characterize one model; they do not establish improvement over OpenDet or the default OD-CWA loss.
+
+\subsection{Proposal sampling and uncertainty}
+Geometry was extracted at the final checkpoint in evaluation mode, retaining proposals matched to ground-truth boxes at IoU $\ge0.5$. The known dump uses VOC 2007 test and retains 230,091 proposals from 4,951 of 4,952 images. The unknown dump retains 573,729 unknown-matched proposals from 19,409 of the 20,000 added-image records in \texttt{voc\_coco\_20000\_test}; the first 4,952 VOC records were skipped and known labels were excluded. Images with zero eligible proposals do not contribute to the conditional proposal diagnostics. Localization failures, unmatched proposals, and post-NMS detections are not represented in these statistics.
+
+We report proposal-weighted estimates. For uncertainty, 500 nonparametric bootstrap replicates resample retained \emph{images}, carrying all their proposals together, using analysis seed 20260907. Percentile intervals therefore account for within-image proposal dependence but not training-seed variation, dataset shift, or the excluded zero-match population. For the unknown-acceptance interval, the known-set radius is held fixed. It is not a joint interval incorporating threshold-estimation uncertainty. No bootstrap interval is reported as uncertainty on the detection metrics.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{results/geometry_audit.pdf}
+\caption{(a) Final-checkpoint raw distances: known proposals use their own anchor; unknown proposals use the nearest known anchor. (b) The score-norm-implied minimum radius stays above the separation threshold at all 33 saved checkpoint files (32 periodic plus final; the last two share the final iteration). These curves test applicability of the separation argument, not detection correctness.}
+\label{fig:geometry}
+\end{figure}
+
+\subsection{Separation fails structurally and empirically}
+The raw 95th-percentile known radius is $r_{.95}=\RawRadius$. Its image-bootstrap 95\% interval is $[\RadiusCILow,\RadiusCIHigh]$, whereas the anchor separation is $\Delta=14.142$. The resulting gap $\Delta-2r_{.95}=\RawGap$ is negative. Even the smallest observed known distance, $37.574$, exceeds $\Delta/2$. The worst observed radius is $45.575$; a percentile radius is not a worst-case radius and should never substitute for one without an explicit coverage condition.
+
+The saved-head spectral norms independently establish the obstruction at every checkpoint shown in Figure~\ref{fig:geometry}. Executing the actual classifier forward body with the final checkpoint and 64 seeded synthetic feature vectors matches Eq.~\eqref{eq:head} to maximum absolute error $4.22\times10^{-15}$ in float64. The final effective row norms range from $0.181$ to $0.985$, confirming that the rows are not all unit-normalized. All saved known and unknown logits satisfy the predicted norm bound within numerical tolerance.
+
+Despite failure of the disjoint-ball condition, known-proposal $\argmax$ accuracy over the 20 known outputs is \KnownAccuracy\%. This accuracy excludes the unknown/background competitors and is not $AP_K$. It nevertheless illustrates why an overly strong sufficient condition can fail even when scores discriminate known classes.
+
+\begin{table}[t]
+\centering
+\caption{Radius sensitivity on the same known proposals. Centering is the projection in Eq.~\eqref{eq:offset}, not retraining. All measured gaps remain negative. The 100th percentile is a sample maximum, not a population support bound.}
+\label{tab:radius}
+\begin{tabular}{rrrrr}
+\toprule
+Percentile & Raw $r$ & Raw $\Delta-2r$ & Centered $r$ & Centered $\Delta-2r$\\
+\midrule
+\tableinput{results/radius_rows.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Offset decomposition and unknown-distance diagnostics}
+The mean of $D(\bar L-c_A)^2/\|L-A_y\|^2$ over known proposals is \OffsetEnergy\%. Thus most raw squared distance, in this per-proposal normalized-energy sense, lies in the shared offset component. Centering reduces $r_{.95}$ to \CenteredRadius, but Table~\ref{tab:radius} shows that the separation condition still fails. Removing an uninformative offset is not sufficient to establish a small discriminative radius.
+
+With larger nearest-known-anchor distance treated as evidence for an unknown proposal, AUROC is \RawAUC\ for raw distances and \CenteredAUC\ for centered distances. This is a descriptive, post-hoc proposal-ranking comparison on the same held-out dumps; the score modification was not independently validated and its small difference is not asserted as statistically significant or as a detection improvement. It is useful because it isolates a component invisible to softmax without retraining.
+
+Using $r_{.95}$ as an illustrative raw-anchor acceptance threshold admits \AcceptRate\% of unknown-matched proposals (conditional image-bootstrap 95\% interval $[\AcceptCILow,\AcceptCIHigh]$\%). This is \emph{not} the deployed detector's false-positive rate or a test that deployed known predictions imply anchor acceptance. The compact dumps omit boxes and post-NMS decision traces needed for that audit. The large acceptance fraction instead shows that the tested anchor rule is permissive on this proposal population.
+
+\subsection{Cross-entropy checks on the actual scores}
+For any label frequencies and any $M$ output columns containing each true label, define
+\begin{equation}
+ S_M=\frac{1}{N(M-1)}\sum_i\sum_{j\ne y_i}(L_{ij}-L_{iy_i}).
+\end{equation}
+Two applications of Jensen's inequality give
+\begin{equation}
+ \mathrm{CE}_M\ge\log\{1+(M-1)e^{S_M}\}.
+ \label{eq:jensen}
+\end{equation}
+The proof and balanced norm-based specialization are in Appendix~\ref{app:ce}. Table~\ref{tab:ce} uses actual saved logits, not a classifier fitted to contrastive means. The substantial slack means the bound is satisfied but not tight. It does not establish neural collapse or explain unknown AP. Increasing from 20 to 82 competitors raises CE, as expected; the 82-way loss includes background and the other inactive known-training slots. These values use ground-truth-matched test proposals and are not expected to equal the logged training classification loss.
+
+\begin{table}[h]
+\centering
+\caption{Actual-logit cross-entropy diagnostic, in nats, on 230,091 known-matched proposals. All label frequencies are retained.}
+\label{tab:ce}
+\begin{tabular}{rrrr}
+\toprule
+Output count $M$ & Measured CE & Jensen lower bound & Slack\\
+\midrule
+\tableinput{results/ce_rows.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{What an open-set guarantee would additionally require}
+\label{sec:bound}
+Let $d_y(L)=\|L-A_y\|$. Consider an idealized decision rule that predicts known class $y$ only if $d_y(L)\le r$. For unknown proposals suppose a \emph{population} lower-tail condition holds:
+\begin{equation}
+ \Pr\{d_y-\mu_y\le-t\}\le \exp[-t^2/(2\sigma_y^2)],\quad t\ge0,
+ \qquad \mu_y=\E[d_y\mid\text{unknown}].
+ \label{eq:tail}
+\end{equation}
+For positive proxies $\sigma_y^2$, event inclusion and a union bound give
+\begin{equation}
+ \Pr\{\text{unknown predicted known}\}
+ \le\min\left\{1,\sum_{y<K}\exp\left[-\frac{(\mu_y-r)_+^2}{2\sigma_y^2}\right]\right\}.
+ \label{eq:ose}
+\end{equation}
+If additionally $\mu_y\ge\Delta-r$ for every $y$, $\Delta>2r$, and $\sigma_y^2\le\sigma^2$, Eq.~\eqref{eq:ose} is at most $\min\{1,K\exp[-(\Delta-2r)^2/(2\sigma^2)]\}$. When $\mu_y\le r$, replacing that term by one is simply the trivial probability bound. No independence between anchor-distance events is needed for this union bound.
+
+None of these extra assumptions follows from minimizing CWA. The actual detector uses softmax, the UPL-trained unknown output, score filtering, localization and NMS; it has not been shown to satisfy the anchor-rule inclusion. Unknown mean separation is independent of known-to-own-anchor concentration. Finally, a sample variance is not a justified sub-Gaussian proxy. For example, a Bernoulli variable of parameter $0.01$ has variance $0.0099$, but its centered moment generating function at $t=5$ is $2.353$, larger than $\exp(0.0099\cdot25/2)=1.132$. A reflected variable gives the corresponding lower-tail issue.
+
+If the score-norm bound holds for an entire target population, reverse triangle inequality also bounds the range of each distance by at most $2as$. Hoeffding's bounded-variable argument then supplies the conservative proxy $(as)^2$, but population means and decision inclusion still require justification. The empirical pooled variance in the earlier geometry report is only a descriptive statistic. For the present negative gap, its clipped exponent is zero and capped expression is one anyway. We report \emph{no non-vacuous probabilistic certificate}. Plugging the squared negative gap into an exponential without first checking the separation hypotheses would give a misleadingly small value.
+
+\section{Discussion and research implications}
+The completed run supports the corrected point-loss implementation and supplies useful empirical measurements, but contradicts the raw disjoint-anchor-ball explanation under the trained head. The obstruction is architectural and scale-based; simply running longer cannot remove it while the effective spectral norm remains below the threshold. A more relevant analysis may study score margins, centered distances, or explicitly attainable anchors, with a deployed decision rule matched to that geometry.
+
+The elementary derivative identities in Appendix~\ref{app:losses} are retained as local mechanism checks, not convergence claims. In particular, CFL does not guarantee contraction for each proposal, bounded distance-loss influence is a logit-space statement, and a UPL sign calculation does not prove improved AP. Likewise, the repeated-point transport reduction is not a general criticism of multi-support optimal transport: a genuinely distributional class-conditioned construction is a different, untested method.
+
+\paragraph{Remaining empirical requirements.}
+A stronger comparative submission should train matched OpenDet, default label-independent OD-CWA, and class-specific point-loss models under the same schedule, initialization policy, code fixes, and seeds. At least three seeds per arm are a practical starting point, not a guarantee of adequate statistical power. A focused scale/centering ablation should test the compatibility prediction, including whether removing the obstruction improves measured margins and detection performance. Non-trivial class-conditioned transport would require explicitly defined multi-support measures and its own comparison with the point loss. These runs are \emph{not} present in this manuscript; no cells are filled with projected or historical unmatched numbers.
+
+Decision-level analysis should retain boxes, GT associations and post-NMS outputs, calibrate any proposed threshold on a separate validation split, and measure inclusion violations on held-out unknown data. Independent unknown class compositions, uncertainty across seeds and images, and sensitivity to the unusual extended low-learning-rate phase remain important. The current results concern Faster R-CNN only: an executable audit exposes output-width and loss-signature incompatibilities in the optional RetinaNet integration, so no RetinaNet result or verified portability is claimed.
+
+\paragraph{Conclusion.}
+Useful detection performance and a valid geometric explanation are different empirical targets. This study identifies a precise feasibility test, verifies it against the actual trained classifier, and shows why raw anchor radii fail as a certificate in this configuration. The contribution is a reproducible diagnosis and a set of testable design constraints, not a retrospective proof of the original performance claims.
+
+\clearpage
+\begin{thebibliography}{10}
+\bibitem{han2022} J. Han, Y. Ren, J. Ding, X. Pan, K. Yan, and G.-S. Xia.
+Expanding low-density latent regions for open-set object detection. CVPR, pp. 9591--9600, 2022.
+\url{https://arxiv.org/abs/2203.14911}.
+\bibitem{mallick2024} P. Mallick, F. Dayoub, and J. Sherrah.
+Wasserstein distance-based expansion of low-density latent regions for unknown class detection. arXiv:2401.05594v3, 2024.
+\url{https://arxiv.org/abs/2401.05594}.
+\bibitem{miller2021} D. Miller, N. S\"underhauf, M. Milford, and F. Dayoub.
+Class anchor clustering: A loss for distance-based open set recognition. WACV, pp. 3570--3578, 2021.
+\url{https://arxiv.org/abs/2004.02434}.
+\bibitem{feydy2019} J. Feydy, T. S\'ejourn\'e, F.-X. Vialard, S.-i. Amari, A. Trouv\'e, and G. Peyr\'e.
+Interpolating between optimal transport and MMD using Sinkhorn divergences. AISTATS, PMLR 89:2681--2690, 2019.
+\url{https://proceedings.mlr.press/v89/feydy19a.html}.
+\bibitem{geomloss} GeomLoss developers. GeomLoss documentation and implementation, especially tensorized Sinkhorn costs and differentiation. Historical version 0.2.5 audited locally; documentation accessed September 7, 2026.
+\url{https://www.kernel-operations.io/geomloss/}.
+\bibitem{pytorchsn} PyTorch contributors. Spectral normalization implementation and forward pre-hook. PyTorch 2.0.1 source used in executable checks.
+\url{https://github.com/pytorch/pytorch/blob/v2.0.1/torch/nn/utils/spectral_norm.py}.
+\bibitem{khosla2020} P. Khosla, P. Teterwak, C. Wang, A. Sarna, Y. Tian, P. Isola, A. Maschinot, C. Liu, and D. Krishnan.
+Supervised contrastive learning. NeurIPS 33, 2020.
+\url{https://arxiv.org/abs/2004.11362}.
+\bibitem{graf2021} F. Graf, C. Hofer, M. Niethammer, and R. Kwitt.
+Dissecting supervised contrastive learning. ICML, PMLR 139:3821--3830, 2021.
+\url{https://proceedings.mlr.press/v139/graf21a.html}.
+\end{thebibliography}
+
+\clearpage
+\appendix
+\section{Auxiliary loss analysis with implementation conditions}
+\label{app:losses}
+\subsection{Frozen-bank contrastive gradients}
+For anchor embedding $z_i$, a fixed comparison set $A(i)$ and nonempty positive set $P(i)\subset A(i)$, the supervised contrastive objective~\cite{khosla2020} is
+\begin{equation}
+ \ell_i=-|P(i)|^{-1}\sum_{p\in P(i)}\log\frac{e^{z_i^\top z_p/\tau}}{\sum_{a\in A(i)}e^{z_i^\top z_a/\tau}}.
+\end{equation}
+Let $p_{ia}$ denote the comparison softmax. Differentiating with a frozen memory bank gives
+\begin{equation}
+ g_i=\nabla_{z_i}\ell_i=\tau^{-1}\left(\sum_{a\in A(i)}p_{ia}z_a-\mu_i\right),
+ \qquad\mu_i=|P(i)|^{-1}\sum_{p\in P(i)}z_p.
+ \label{eq:cfl}
+\end{equation}
+This follows directly by differentiating the linear positive-score term and log partition. For a free-embedding step $z_i^+=z_i-\eta g_i$ and frozen $\mu_i$,
+\begin{equation}
+ \|z_i^+-\mu_i\|^2-\|z_i-\mu_i\|^2
+ =-2\eta\langle z_i-\mu_i,g_i\rangle+\eta^2\|g_i\|^2.
+\end{equation}
+Therefore contraction requires $2\langle z_i-\mu_i,g_i\rangle>\eta\|g_i\|^2$. Attraction to positives alone does not establish this inequality; negatives and unequal positive softmax weights matter. A parameter step through normalized embeddings is not this free-coordinate step.
+
+The actual CFL code subtracts each row maximum and removes entries equal to zero, so the row's maximizers are excluded from its comparison mask. Equation~\eqref{eq:cfl} applies piecewise with these actual fixed masks, away from changes in the maximizing set, and with nonempty remaining positives. In a constructed case where the only positive is removed, the implementation returns a detached zero for the whole loss batch. Thus an unmasked supervised-contrastive gradient is not universally its executable gradient. The audit checks the masked identity to $2.22\times10^{-16}$ and the squared-distance expansion to $4.86\times10^{-17}$. These are finite examples validating the algebra/code correspondence, not a training-dynamics experiment.
+
+\subsection{Distance influence and a conditional fitted-median result}
+For fixed $A$, $\nabla_L\|L-A\|=(L-A)/\|L-A\|$ away from $A$, with unit-ball subdifferential at $A$. In contrast $\nabla_L\|L-A\|^2=2(L-A)$. The former has norm at most one; the latter is unbounded on unrestricted $\R^D$. On the \emph{actual} bounded score range, both are bounded: the squared-loss norm is at most $2(as+v\sqrt D)$. Thus the meaningful detector-level distinction is displacement-independent versus displacement-dependent direct influence, not bounded versus unbounded realizable score gradients. Parameter gradients additionally involve the network Jacobian and cannot inherit a global bound without assumptions on it.
+
+For completeness, suppose $X$ has distribution $(1-\eta)P_0+\eta Q$ with finite first moments and $0\le\eta<1$. Let $F_0(m)=\E_{P_0}\|X-m\|$ have unique minimizer $m_0$ and quadratic growth $F_0(m)-F_0(m_0)\ge(\kappa/2)\|m-m_0\|^2$ on a region containing a contaminated minimizer $m_\eta$. Optimality gives
+\begin{align*}
+ (1-\eta)[F_0(m_\eta)-F_0(m_0)]
+ &\le\eta[\E_Q\|X-m_0\|-\E_Q\|X-m_\eta\|]\\
+ &\le\eta\|m_\eta-m_0\|.
+\end{align*}
+Combining with quadratic growth yields $\|m_\eta-m_0\|\le2\eta/[(1-\eta)\kappa]$. This concerns a fitted geometric median under explicit growth and localization assumptions. CWA's anchors are fixed; the result is not an outlier-robustness guarantee for trained detector parameters.
+
+\subsection{Unknown-probability loss under stop-gradient}
+Let $c$ be the selected proposal's ground-truth output (known foreground or background), $u=80$ the unknown output, and
+\begin{equation}
+ \bar p_j=\frac{e^{L_j}}{\sum_{k\ne c}e^{L_k}},\quad j\ne c,\qquad
+ \ell_{\rm UP}=-\sg[w(p_c)]\log\bar p_u,\quad w(p)=p(1-p)^\gamma,\ \gamma>0.
+\end{equation}
+Here $p_c$ is the original full-softmax probability. Writing the detached weight as $w\ge0$, differentiation gives
+\begin{equation}
+ \partial_{L_u}\ell_{\rm UP}=-w(1-\bar p_u),\quad
+ \partial_{L_j}\ell_{\rm UP}=w\bar p_j\ (j\ne c,u),\quad
+ \partial_{L_c}\ell_{\rm UP}=0.
+\end{equation}
+Indeed $-\log\bar p_u=-L_u+\log\sum_{k\ne c}e^{L_k}$, which proves all signs. A direct score-space step increases the unknown logit and decreases other included logits. A batch mean multiplies each selected-row gradient by the inverse selected count; the analysis assumes a nonempty batch and a fixed mining selection. It proves neither a sign for the full parameter update nor an increase in unknown AP.
+
+Since $w'(p)=(1-p)^{\gamma-1}[1-(\gamma+1)p]$, the weight is maximal at $p=1/(\gamma+1)$. With $\gamma=1$, this is $1/2$, not chance probability $1/82$. Without stop-gradient, an additional term is \emph{minus} $w'(p_c)(\partial p_c/\partial L_j)\log\bar p_u$, whose sign is not fixed. The actual 82-output module check targets original column 80 for both foreground and background rows and matches the detached formula and gradients in float64.
+
+\section{Cross-entropy bounds and their scope}
+\label{app:ce}
+For each sample, rewrite its $M$-way loss as $\log(1+\sum_{j\ne y}e^{L_j-L_y})$. Convexity of the exponential lower-bounds the competitor sum by $(M-1)e^{\bar g_i}$, where $\bar g_i$ is that sample's average competitor gap. The function $h(t)=\log(1+(M-1)e^t)$ is convex and increasing. Jensen over samples gives Eq.~\eqref{eq:jensen}. No class balance or linear-head assumption is used.
+
+For comparison with norm-constrained classification analyses~\cite{graf2021}, consider an auxiliary $K$-way linear model $L_{iy}=f_i^\top w_y$, with $\|f_i\|\le\rho$ and $W_K$ the $K$ rows. Under balanced labels (or equal-class weighting of the loss),
+\begin{equation}
+ \mathrm{CE}_K\ge\log\left[1+(K-1)\exp\left(-\frac{\sqrt K\rho\|W_K\|_F}{K-1}\right)\right].
+ \label{eq:balanced}
+\end{equation}
+To prove this, let $\bar w=K^{-1}\sum_yw_y$. Then
+\begin{align*}
+ S_K&=\frac{K}{N(K-1)}\sum_i f_i^\top(\bar w-w_{y_i})\\
+ &\ge-\frac{\rho}{K-1}\sum_y\|\bar w-w_y\|\\
+ &\ge-\frac{\rho\sqrt K}{K-1}\sqrt{\|W_K\|_F^2-K\|\bar w\|^2}
+ \ge-\frac{\rho\sqrt K}{K-1}\|W_K\|_F.
+\end{align*}
+Substitute into Eq.~\eqref{eq:jensen}. For arbitrary class proportions $\pi_y$, the first norm lower bound instead uses $-\rho K\sum_y\pi_y\|\bar w-w_y\|/(K-1)$. This is why a pooled, unbalanced contrastive-mean surrogate must not be presented as a verification of the balanced theorem for the actual head.
+
+For nondegenerate weights, equality in Eq.~\eqref{eq:balanced} requires equality in both Jensen steps, appropriate feature alignment with centered class weights at maximal norm, equal centered weight norms, and zero weight mean. A regular-simplex construction in sufficient dimension attains equality; centered equal-norm weights alone do not imply a simplex. The degenerate $W_K=0$ case also attains equality ($\mathrm{CE}_K=\log K$) regardless of features. Additional output columns on the same known examples only increase CE, so a valid $K$-way lower bound remains a lower bound on the corresponding full-output CE. None of these facts establishes equality, neural collapse, or a generalization guarantee for this detector.
+
+\section{Numerical implementation checks}
+\label{app:numerics}
+The companion script \texttt{check\_implementation\_math.py} executes the actual loss modules and classifier forward body using CPU PyTorch 2.0.1, GeomLoss 0.2.5, float64, and seed 71. These controlled checks complement, rather than replace, detector evaluation. Machine-readable outputs are retained in \texttt{results/implementation\_checks.jsonl}.
+
+\paragraph{Finite-cost singleton behavior.}
+The historical tensorized backend floors the squared distance at $10^{-8}$ before taking its square root. In exact arithmetic with that floored cost, the debiased singleton value is
+\begin{equation}
+ \max(\|x-y\|,10^{-4})-10^{-4},
+\end{equation}
+not exactly Euclidean distance. The audit returns $4.9999$ at distance 5; zero at distance $5\times10^{-5}$; and $5\times10^{-5}$ at distance $1.5\times10^{-4}$. It need not be a metric: three collinear points at $0$, $0.75\times10^{-4}$ and $1.5\times10^{-4}$ violate the triangle inequality for this debiased value. Floating-point cancellation adds further error. These observations concern that historical numerical backend, not the exact Euclidean \texttt{cdist} objective trained here.
+
+\paragraph{Exact optimal-plan derivatives versus a finite solver.}
+For positive fixed masses and exact entropic optimization, the transport plan is unique and positive. Wherever the cost entries depend smoothly on support parameters, the value has the corresponding smooth dependence after fixing the dual gauge. For Euclidean cost, assume no cross-support coincidences and distinct within-support points; self-diagonal costs remain the constant zero and must not be differentiated as $0/0$. The envelope derivative of the debiased value with respect to $x_i$ is
+\begin{equation}
+ \nabla_{x_i}S_\varepsilon(P,Q)
+ =\sum_j T^{PQ}_{ij}\frac{x_i-y_j}{\|x_i-y_j\|}
+ -\frac12\sum_{j\ne i}(T^{PP}_{ij}+T^{PP}_{ji})\frac{x_i-x_j}{\|x_i-x_j\|}.
+ \label{eq:envelope}
+\end{equation}
+This follows by differentiating the cross cost and both appearances of the first measure in its self-cost. The envelope argument applies to the optimum; it does not identify automatic differentiation through an arbitrary truncated algorithm. In particular, the audited GeomLoss implementation stops differentiation through its iteration loop and uses a final potential update, so an approximate gradient can differ even from finite differences of its own returned value.
+
+For a reproducible three-point, two-dimensional example with equal masses, $\varepsilon=0.1$, diameter 2 and finite-difference step $10^{-5}$, an independent log-domain solver converged to marginal residual below $10^{-12}$. Its envelope gradient agreed with finite differences to $7.46\times10^{-11}$. GeomLoss scaling $0.5$ gave maximum gradient discrepancy $0.03691$ from this reference and $0.02250$ from finite differences of its own forward value; scaling $0.99$ reduced the former to $0.000842$. This is one controlled numerical example, not a universal accuracy guarantee or a measured training failure. The current point-loss path avoids this solver entirely.
+
+\begin{table}[h]
+\centering
+\caption{Selected executable checks. Errors are maximum absolute float64 discrepancies unless noted. Failing assumptions are explicitly reported, not converted into passing tests.}
+\begin{tabular}{lr}
+\toprule
+Check & Result\\
+\midrule
+Default loss: variation across broadcast label columns & $0$\\
+Default gradient versus mean all-anchor distance & $1.03\times10^{-15}$\\
+Current class-specific loss versus Euclidean distance & $0$\\
+Masked CFL gradient versus actual module & $2.22\times10^{-16}$\\
+UPL value and gradient versus detached formula & $0$\\
+Balanced simplex CE equality example & $7.98\times10^{-17}$\\
+Row-cosine counterexample: actual / purported first logit & $9.99990\;/\;20$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reproducibility, provenance, and additional diagnostics}
+\label{app:repro}
+All reported detection numbers come from the final evaluation record (iteration 160000) in \path{vastai-results/faster-rcnn-class-specific/metrics.json}. The final checkpoint stores iteration 159999 (zero-based). There are 32 periodic checkpoints at 5,000-iteration intervals plus \texttt{model\_final.pth}; the 160,000-iteration periodic and final files describe the same endpoint, not independent observations. The resolved configuration, logs, and feature dumps are retained with the run. Code is based on repository commit \texttt{f37d4c0} with local implementation and portability changes; this is not a clean upstream-commit reproduction. Full input and relevant analysis-source SHA-256 hashes are recorded in the generated JSON manifest.
+
+From the repository root, using a CPU environment with PyTorch, NumPy, SciPy and Matplotlib:
+\begin{quote}\small\ttfamily
+python tools/theory\_validation/build\_paper\_results.py \textbackslash{}\\
+\hspace*{1em}--results vastai-results --out Theoretical\_Analysis/results \textbackslash{}\\
+\hspace*{1em}--bootstrap 500
+\end{quote}
+The command concatenates only retained score records, verifies source labels and saved anchors, checks distances against direct Euclidean norms, reconstructs the spectral head from stored buffers, and produces the tables, macros, figures and \texttt{paper\_results.json}. Bootstrap image multiplicities weight proposals together; percentile-radius replicates use the weighted empirical inverse CDF. The main point estimate uses NumPy's linear quantile convention. The implementation-check script should be run separately with historical GeomLoss 0.2.5 when reproducing Appendix~\ref{app:numerics}. This separation prevents interpreting an old-library numerical example as the mechanism of the new \texttt{cdist} training run.
+
+\paragraph{What is saved and what is not.}
+The compact known dump retains scores, class labels and contrastive embeddings; the unknown dump retains scores and labels. Images without eligible matches are omitted. Raw RoI features, boxes and deployed decision traces are not present in these compact dumps. Consequently, actual-logit diagnostics are reproducible without GPUs, but exact post-NMS event inclusion and localization-conditioned false acceptance need a new extraction pass. Dataset images, pretrained weights and third-party packages retain their original licenses; this manuscript does not establish redistribution permission.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{results/training_sensitivity.pdf}
+\caption{Additional diagnostics. (a) Logged losses averaged over 100 logging records (approximately 2,000 iterations); the anchor term includes the full effective coefficient. These are not raw unweighted loss magnitudes or gradient norms. (b) Raw versus centered known-radius sensitivity. Neither curve crosses below the sufficient separation threshold.}
+\end{figure}
+
+The final logged weighted anchor loss is $0.007025$, compared with CE $0.102904$, UPL $0.024543$, and decayed CFL $0.0000782$. Their scalar magnitudes do not determine relative parameter-gradient influence. The class counts in the known dump range from 3,378 to 80,446 proposals, another reason not to silently assume class balance. Full per-class counts and radii are included in the JSON rather than selecting favorable categories for the manuscript.
+
+\paragraph{Revision record.}
+Version 3.0 replaces the v2.1 claim of row-cosine scoring with the executed spectral-hook map; adds the feasibility obstruction, offset analysis and completed class-specific results; corrects the CFL masking conditions, UPL derivative sign and confidence interpretation, finite-GeomLoss caveats, and realized-range robustness statement; and removes unearned probability-certification and unmatched improvement claims. The earlier \texttt{main\_v2\_1.tex} and PDF are preserved. The reported run weights are unchanged by this manuscript revision. Follow-up training comparisons are explicitly future work rather than invented experiments.
+\end{document}

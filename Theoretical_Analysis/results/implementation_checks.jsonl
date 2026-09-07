@@ -1,0 +1,17 @@
+{"check": "actual_head_hook", "first_logit": 9.99990000099999, "manuscript_cosine": 20.0, "spectral_formula_max_error": 0.0, "effective_row_norm_min": 0.5, "effective_row_norm_max": 1.0, "effective_spectral_norm": 1.0}
+{"check": "radius_feasibility_if_SN_norm_one", "anchor_norm": 45.27692569068709, "delta": 14.142135623730951, "required_r_below": 7.0710678118654755, "radius_lower_bound": 25.276925690687087, "max_effective_spectral_norm_for_impossibility": 1.9102928939410806}
+{"check": "CFL", "actual_loss": 0.3132616875182227, "actual_gradient": [[-0.2689414213699951, 0.5378828427399902]], "unmasked_gradient": [[-0.07260431381689969, 0.08825068285491411]], "masked_formula_error": 2.220446049250313e-16, "contraction_identity_error": 4.85722573273506e-17, "removed_bank_indices": [0]}
+{"check": "CFL_zero_positive_row", "value": 0.0, "requires_grad": false, "explanation": "One row loses its only positive after argmax removal; whole batch returns detached zero."}
+{"check": "UPL", "value_error": 0.0, "gradient_error": 0.0, "targeted_original_columns": [[80], [80], [80], [80], [80], [80]], "ground_truth_gradients": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+{"check": "GeomLoss_Dirac", "distance": 5.0, "value": 4.9999, "expected_clamped_debiased": 4.9999, "gradient": [[[-1.0, 0.0]]]}
+{"check": "GeomLoss_Dirac", "distance": 5e-05, "value": 0.0, "expected_clamped_debiased": 0.0, "gradient": [[[0.0, 0.0]]]}
+{"check": "GeomLoss_Dirac", "distance": 0.00015, "value": 4.999999999999998e-05, "expected_clamped_debiased": 4.999999999999998e-05, "gradient": [[[-1.0, 0.0]]]}
+{"check": "CWA_default", "logits_shape": [3, 82], "expanded_shape": [3, 82, 82], "broadcast_shape": [3, 81], "column_variation": 0.0, "gradient_difference_from_mean_all_anchor_distance": 1.0269562977782698e-15, "proposal_independent_value_offset": [-0.2204359623632186, -0.2204359623632186, -0.2204359623632115], "final_head_loss": 0.007932364532342652, "effective_mean_coefficient": 0.00017000000000000004}
+{"check": "CWA_current_class_specific", "shape": [3, 81], "euclidean_error": 0.0}
+{"check": "RetinaNet_CWA_dimension", "error": "RuntimeError: shape '[-1, 82]' is invalid for input of size 243"}
+{"check": "RetinaNet_ICLoss_arity", "error": "TypeError: ICLoss.forward() missing 2 required positional arguments: 'scores' and 'gt_classes'"}
+{"check": "CE_equality", "loss": 0.02971509897890406, "bound": 0.02971509897890414, "error": 7.979727989493313e-17, "zero_weights_equal_logK": 1.6094379124340998, "logK": 1.6094379124341003}
+{"check": "exact_Sinkhorn_envelope", "value": 0.4160678556902311, "marginal_residual": 9.997003225237222e-13, "gradient_vs_finite_difference_max_error": 7.451838191646631e-11}
+{"check": "GeomLoss_finite_iterations", "scaling": 0.5, "value": 0.4155319419894566, "value_error_vs_ideal": 0.000535913700774493, "gradient_error_vs_converged": 0.036908929195219126, "gradient_error_vs_own_forward_finite_difference": 0.022500582235056993}
+{"check": "GeomLoss_finite_iterations", "scaling": 0.99, "value": 0.4159665782355042, "value_error_vs_ideal": 0.00010127745472687799, "gradient_error_vs_converged": 0.0008422522641413355, "gradient_error_vs_own_forward_finite_difference": 0.0008414366608206769}
+{"check": "variance_not_subGaussian_proxy", "bernoulli_p": 0.01, "mgf_at_t5": 2.3534667694704754, "claimed_mgf_upper_bound": 1.1317329024039735, "necessary_proxy_at_t5": 0.06847115697101915, "actual_variance": 0.0099}

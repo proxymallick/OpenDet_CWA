@@ -1,0 +1,9 @@
+_BASE_: "../faster_rcnn_R_50_FPN_3x_opendet.yaml"
+
+# Matched official OpenDet-style control: row-normalized cosine classifier,
+# CFL and UPL enabled, no spectral normalization and no anchor loss.
+MODEL:
+  ROI_HEADS:
+    SPECTRAL_NORM: False
+ANCHORLOSS:
+  ENABLED: False

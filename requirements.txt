@@ -126,7 +126,8 @@ networkx==3.0rc1
 nltk==3.7
 notebook==6.4.10
 numba==0.56.0
-numpy==1.24.1
+# Detectron2 v0.5 still uses aliases such as np.str, removed in NumPy 1.24.
+numpy==1.23.5
 nvidia-cublas-cu11==11.11.3.6
 nvidia-cudnn-cu11==8.7.0.84
 nvidia-dali-cuda110==1.16.0

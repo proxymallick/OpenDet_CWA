@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Training/evaluation artifacts
+output/
+outputs/
+wandb/
+geometry_*.pt
+geometry_*.json
+robustness.json
+sinkhorn.json
+vastai-results/
+tmp/
+review.docx
+2401.05594v3.pdf
+Theoretical_Analysis/main.log

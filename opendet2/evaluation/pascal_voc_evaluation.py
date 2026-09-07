@@ -178,6 +178,15 @@ class PascalVOCDetectionEvaluator(DatasetEvaluator):
         # total_num_unk = num_unks[50][0]
         # self.logger.info('num_unk ' + str(total_num_unk))
         results_2d['AOSE'] = total_num_unk_det_as_known[50]
+        # The raw AOSE count grows with the number of unknown objects in the
+        # evaluation split. Report its denominator and a normalized companion
+        # so different T2 sizes can be compared without hiding the raw metric.
+        num_unknown_objects = int(num_unks[50][-1]) if num_unks[50] else 0
+        results_2d['NUM_UNK'] = num_unknown_objects
+        results_2d['AOSE_PER_1K_UNK'] = (
+            1000.0 * results_2d['AOSE'] / num_unknown_objects
+            if num_unknown_objects > 0 else 0.0
+        )
 
         # class-wise P-R
         # self.logger.info(self._class_names)

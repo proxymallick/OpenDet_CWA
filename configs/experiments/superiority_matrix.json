@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "seeds": [42, 43, 44],
+  "max_iter": 160000,
+  "steps": [42000, 58000],
+  "batch_size": 8,
+  "base_lr": 0.01,
+  "checkpoint_period": 20000,
+  "variants": {
+    "opendet": {
+      "config": "configs/experiments/faster_rcnn_opendet.yaml",
+      "spectral_norm": false,
+      "anchor_enabled": false,
+      "class_specific": false,
+      "anchor_value": 5.0,
+      "anchor_centered": false,
+      "role": "official OpenDet-style matched baseline"
+    },
+    "sn_only": {
+      "config": "configs/experiments/faster_rcnn_sn_only.yaml",
+      "spectral_norm": true,
+      "anchor_enabled": false,
+      "class_specific": false,
+      "anchor_value": 5.0,
+      "anchor_centered": false,
+      "role": "spectral-normalization ablation"
+    },
+    "broadcast_v5": {
+      "config": "configs/experiments/faster_rcnn_broadcast_v5.yaml",
+      "spectral_norm": true,
+      "anchor_enabled": true,
+      "class_specific": false,
+      "anchor_value": 5.0,
+      "anchor_centered": false,
+      "role": "historical label-independent CWA control"
+    },
+    "class_specific_v5": {
+      "config": "configs/experiments/faster_rcnn_class_specific_v5.yaml",
+      "spectral_norm": true,
+      "anchor_enabled": true,
+      "class_specific": true,
+      "anchor_value": 5.0,
+      "anchor_centered": false,
+      "role": "completed corrected-CWA treatment"
+    },
+    "centered_v5": {
+      "config": "configs/experiments/faster_rcnn_centered_v5.yaml",
+      "spectral_norm": true,
+      "anchor_enabled": true,
+      "class_specific": true,
+      "anchor_value": 5.0,
+      "anchor_centered": true,
+      "role": "pre-registered offset-removal mechanism test"
+    },
+    "class_specific_v2": {
+      "config": "configs/experiments/faster_rcnn_class_specific_v2.yaml",
+      "spectral_norm": true,
+      "anchor_enabled": true,
+      "class_specific": true,
+      "anchor_value": 2.0,
+      "anchor_centered": false,
+      "role": "pre-registered feasible-scale mechanism test"
+    }
+  },
+  "primary_comparison": "centered_v5 versus opendet on voc_coco_20000_test",
+  "superiority_rule": {
+    "minimum_complete_seeds": 3,
+    "ap_u_mean_improvement_points": 1.0,
+    "wi_mean_reduction_points": 1.0,
+    "aose_per_1k_relative_reduction": 0.05,
+    "ap_k_noninferiority_margin_points": -1.0,
+    "paired_95pct_t_intervals_required": true
+  }
+}

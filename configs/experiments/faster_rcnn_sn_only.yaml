@@ -1,0 +1,8 @@
+_BASE_: "../faster_rcnn_R_50_FPN_3x_opendet.yaml"
+
+# Isolates spectral normalization from CWA.
+MODEL:
+  ROI_HEADS:
+    SPECTRAL_NORM: True
+ANCHORLOSS:
+  ENABLED: False

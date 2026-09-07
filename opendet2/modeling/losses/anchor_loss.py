@@ -11,7 +11,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import sys
-import numpy as np
 from geomloss import SamplesLoss  # See also ImagesLoss, VolumesLoss
 
 def anchor_cross_entropy(distances, 
@@ -19,6 +18,7 @@ def anchor_cross_entropy(distances,
                     weight=None,
                     anchor_weight = 0.1,
                     num_classes = 20,
+                    num_known_classes = 20,
                     reduction='mean',
                     avg_factor=None,
                     class_weight=None):
@@ -54,9 +54,7 @@ def anchor_cross_entropy(distances,
         #don't apply to background classes
         #mask = label != num_classes
         # Prakash changed : don't apply to unknown classes and background classes
-        array = torch.tensor(np.arange(20,num_classes+1))
-        mask = torch.any(torch.eq(label.unsqueeze(0), array.cuda().unsqueeze(1)), dim=0)
-        mask=~mask
+        mask = (label >= 0) & (label < num_known_classes)
         if torch.sum(mask) != 0:
 
             label = label[mask]
@@ -81,16 +79,20 @@ def anchor_cross_entropy(distances,
             else:
                 loss_a = torch.sum(loss_a)
         else:
-            loss_a = 0
+            # Preserve device, dtype, and a valid autograd connection.
+            loss_a = distances.sum() * 0.0
 
         return   (anchor_weight*loss_a)
 
-def set_anchors(num_classes,val=5):
+def set_anchors(num_classes, val=5.0, centered=False):
         #plus one to account for background class
-        
+        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
         anch = torch.diag(torch.ones(num_classes+1)*val)
         anch = torch.where(anch != 0, anch, torch.Tensor([-1*val]))
-        anchors = nn.Parameter(anch, requires_grad = False).cuda()
+        if centered:
+            anch = anch - anch.mean(dim=0, keepdim=True)
+        anchors = nn.Parameter(anch, requires_grad = False).to(device)
         return anchors
 
 
@@ -99,8 +101,10 @@ class AnchorwCrossEntropyLoss(nn.Module):
     def __init__(self,
                  reduction='mean',
                  class_weight=None,
-                 loss_weight=1.0, anchor_weight = 0.1, num_classes = 20):
-      
+                 loss_weight=1.0, anchor_weight=1.0, num_classes=20,
+                 num_known_classes=20, class_specific=False,
+                 anchor_value=5.0, centered=False):
+
         super(AnchorwCrossEntropyLoss, self).__init__()
 
         self.reduction = reduction
@@ -108,9 +112,19 @@ class AnchorwCrossEntropyLoss(nn.Module):
         self.class_weight = class_weight
 
         self.num_classes = num_classes
+        self.num_known_classes = num_known_classes
         self.anchor_weight = anchor_weight
+        # class_specific=True implements the per-class objective stated in the
+        # paper, L_CWA = sum_i W(L_i, A_{y_i}): each proposal's distance to each
+        # class anchor is computed separately. The default (False) preserves the
+        # original behaviour, where one Sinkhorn value per proposal (its logit
+        # vector, repeated, against the full anchor set) is broadcast across all
+        # classes and is therefore label-independent.
+        self.class_specific = class_specific
+        self.anchor_value = float(anchor_value)
+        self.centered = bool(centered)
 
-        self.anchors = set_anchors(num_classes)
+        self.anchors = set_anchors(num_classes, self.anchor_value, self.centered)
 
 
     def euclideanDistanceAdaptiveAnc(self, logits):
@@ -138,7 +152,7 @@ class AnchorwCrossEntropyLoss(nn.Module):
         grad_y = y.grad
 
         temp = self.anchors - (0.002 * grad_y)
-        self.anchors =  nn.Parameter(temp , requires_grad = False).cuda()
+        self.anchors =  nn.Parameter(temp , requires_grad = False).to(self.anchors.device)
 
         x = logits.unsqueeze(1).expand(n, m, d)
         #anchors = self.anchors.unsqueeze(0).expand(n, m, d)
@@ -159,6 +173,28 @@ class AnchorwCrossEntropyLoss(nn.Module):
 
 
 
+    def classSpecificDistances(self, logits):
+        """Per-class anchor distances W(L_i, A_y) for every proposal i and class y.
+
+        Each (logit, anchor) pair is a single-point (Dirac) measure, for which the
+        Sinkhorn value reduces exactly to the ground cost: the only feasible 1x1
+        transport plan is T=[1] with entropy H(T)=0, so OT_nu = <T,M> and the
+        debiasing terms vanish. Note geomloss's p=1 convention is the Euclidean
+        distance ||L_i - A_y||_2 (p is the exponent of the Euclidean norm), not
+        the L1 norm as stated in the paper text.
+        Returns a tensor of shape (n, num_classes), i.e. one distance per known
+        class anchor, so that the gathered value in anchor_cross_entropy depends
+        on the ground-truth label (unlike the default broadcast computation).
+        """
+
+        logits = logits.view(-1, self.num_classes+1)
+        # For Dirac pairs the Sinkhorn divergence is exactly the Euclidean
+        # ground cost. Computing it directly avoids materialising n*m separate
+        # one-point measures, which is especially important for RetinaNet's
+        # much larger dense-anchor batches.
+        dist = torch.cdist(logits, self.anchors, p=2)
+        return dist[:, :self.num_classes]
+
     def euclideanDistance(self, logits):
         #plus one to account for background clss logit
 
@@ -168,10 +204,10 @@ class AnchorwCrossEntropyLoss(nn.Module):
         m = self.anchors.size()[0]
         d = logits.size()[1]
 
-        x = logits.unsqueeze(1).expand(n, m, d)
+        x = logits.unsqueeze(1).expand(n, m, d).contiguous()
 
-        anchors = self.anchors.unsqueeze(0).expand(n, m, d)
-         
+        anchors = self.anchors.unsqueeze(0).expand(n, m, d).contiguous()
+
         # Define a Sinkhorn (~Wasserstein) loss between sampled measures
         loss = SamplesLoss("sinkhorn", p=1, blur=0.1, scaling=0.5, backend="tensorized")
         dist_wass = loss(x,anchors)
@@ -215,7 +251,10 @@ class AnchorwCrossEntropyLoss(nn.Module):
         else:
             class_weight = None
 
-        _ , distances = self.euclideanDistance(cls_score)
+        if self.class_specific:
+            distances = self.classSpecificDistances(cls_score)
+        else:
+            _ , distances = self.euclideanDistance(cls_score)
 
 
         # distances = self.euclideanDistance(cls_score[:, :-1])
@@ -226,6 +265,7 @@ class AnchorwCrossEntropyLoss(nn.Module):
             label,
             weight = weight,
             num_classes = self.num_classes,
+            num_known_classes = self.num_known_classes,
             anchor_weight = self.anchor_weight,
             class_weight=class_weight,
             reduction=reduction,

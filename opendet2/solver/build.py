@@ -42,7 +42,15 @@ def build_optimizer(cfg: CfgNode, model: torch.nn.Module) -> torch.optim.Optimiz
                 # hyperparameters are by default exactly the same as for regular
                 # weights.
                 lr = cfg.SOLVER.BASE_LR * cfg.SOLVER.BIAS_LR_FACTOR
-                weight_decay = cfg.SOLVER.WEIGHT_DECAY_BIAS
+                # Detectron2 v0.5 represents that default with None.  Passing
+                # None through to a PyTorch 2.x SGD parameter group fails in
+                # the foreach implementation at the first optimizer step.
+                bias_weight_decay = cfg.SOLVER.WEIGHT_DECAY_BIAS
+                weight_decay = (
+                    cfg.SOLVER.WEIGHT_DECAY
+                    if bias_weight_decay is None
+                    else bias_weight_decay
+                )
             params += [{"params": [value], "lr": lr,
                         "weight_decay": weight_decay}]
 

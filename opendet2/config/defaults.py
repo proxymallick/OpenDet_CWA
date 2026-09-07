@@ -31,6 +31,22 @@ def add_opendet_config(cfg):
     _C.MODEL.ROI_HEADS.VIS_IOU_THRESH = 1.0
     # scale for cosine classifier
     _C.MODEL.ROI_HEADS.COSINE_SCALE = 20
+    # True reproduces OD-CWA's spectral-normalized classifier. False reproduces
+    # OpenDet's row-normalized cosine classifier for matched ablations.
+    _C.MODEL.ROI_HEADS.SPECTRAL_NORM = True
+
+    # class anchor (CWA) loss
+    _C.ANCHORLOSS = CN()
+    _C.ANCHORLOSS.ENABLED = True
+    # False: original broadcast computation (one Sinkhorn value per proposal,
+    # repeated over classes). True: per-class W(L_i, A_{y_i}) as stated in the
+    # paper. See opendet2/modeling/losses/anchor_loss.py.
+    _C.ANCHORLOSS.CLASS_SPECIFIC = False
+    # Effective coefficient applied to the mean eligible-proposal loss. The
+    # historical implementation multiplied 0.017 * 0.1 * 0.1 = 0.00017.
+    _C.ANCHORLOSS.WEIGHT = 0.00017
+    _C.ANCHORLOSS.VALUE = 5.0
+    _C.ANCHORLOSS.CENTERED = False
 
     # swin transformer
     _C.MODEL.SWINT = CN()

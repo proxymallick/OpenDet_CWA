@@ -1,0 +1,10 @@
+_BASE_: "./faster_rcnn_R_50_FPN_3x_opendet.yaml"
+
+# Paper-faithful ablation: use W(L_i, A_{y_i}) instead of the original
+# label-independent broadcast CWA computation.
+ANCHORLOSS:
+  ENABLED: True
+  CLASS_SPECIFIC: True
+  WEIGHT: 0.00017
+  VALUE: 5.0
+  CENTERED: False
