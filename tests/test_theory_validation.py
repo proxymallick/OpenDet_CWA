@@ -295,6 +295,14 @@ def test_broadcast_cwa_is_label_independent_and_class_specific_is_not():
     assert variation > 1e-3, "class-specific distances must vary across anchors"
 
 
+def test_anchor_tensor_is_a_checkpointed_fixed_buffer():
+    anchor_mod = _load_module("anchor_buffer_mod", "opendet2/modeling/losses/anchor_loss.py")
+    mod = anchor_mod.AnchorwCrossEntropyLoss(num_classes=20, class_specific=True)
+    assert "anchors" in dict(mod.named_buffers())
+    assert "anchors" in mod.state_dict()
+    assert "anchors" not in dict(mod.named_parameters())
+
+
 def test_dirac_sinkhorn_equals_euclidean_cost():
     """Basis of the corrected CWA option: the Sinkhorn value of two Dirac
     measures equals the ground cost exactly. Note geomloss's p=1 convention is

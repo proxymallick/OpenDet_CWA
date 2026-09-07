@@ -86,14 +86,13 @@ def anchor_cross_entropy(distances,
 
 def set_anchors(num_classes, val=5.0, centered=False):
         #plus one to account for background class
-        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
         anch = torch.diag(torch.ones(num_classes+1)*val)
         anch = torch.where(anch != 0, anch, torch.Tensor([-1*val]))
         if centered:
             anch = anch - anch.mean(dim=0, keepdim=True)
-        anchors = nn.Parameter(anch, requires_grad = False).to(device)
-        return anchors
+        # Device placement belongs to nn.Module.to(). Registering this tensor as
+        # a buffer below makes it part of state_dict/DDP while keeping it fixed.
+        return anch
 
 
 class AnchorwCrossEntropyLoss(nn.Module):
@@ -124,7 +123,8 @@ class AnchorwCrossEntropyLoss(nn.Module):
         self.anchor_value = float(anchor_value)
         self.centered = bool(centered)
 
-        self.anchors = set_anchors(num_classes, self.anchor_value, self.centered)
+        self.register_buffer(
+            'anchors', set_anchors(num_classes, self.anchor_value, self.centered))
 
 
     def euclideanDistanceAdaptiveAnc(self, logits):
@@ -152,7 +152,8 @@ class AnchorwCrossEntropyLoss(nn.Module):
         grad_y = y.grad
 
         temp = self.anchors - (0.002 * grad_y)
-        self.anchors =  nn.Parameter(temp , requires_grad = False).to(self.anchors.device)
+        with torch.no_grad():
+            self.anchors.copy_(temp.detach())
 
         x = logits.unsqueeze(1).expand(n, m, d)
         #anchors = self.anchors.unsqueeze(0).expand(n, m, d)
