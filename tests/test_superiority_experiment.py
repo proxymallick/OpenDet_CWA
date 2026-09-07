@@ -50,6 +50,18 @@ def test_centered_anchor_checkpoint_gate(tmp_path):
     assert "anchor values/centering do not match manifest" in errors
 
 
+def test_disabled_anchor_checkpoint_does_not_require_anchor_tensor(tmp_path):
+    path = tmp_path / "model_final.pth"
+    torch.save({"model": {
+        "roi_heads.box_predictor.cls_score.weight": torch.eye(21),
+    }, "iteration": 19}, path)
+    expected = dict(spectral_norm=False, anchor_enabled=False,
+                    class_specific=False, anchor_value=5.0,
+                    anchor_centered=False)
+    _, errors = E.validate_checkpoint(path, expected, 20)
+    assert errors == []
+
+
 def test_paired_interval_requires_evidence_not_just_positive_mean():
     mean, low, high = E.paired_interval([0.10, 0.08, 0.12])
     assert mean == pytest.approx(0.10)

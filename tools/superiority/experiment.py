@@ -111,9 +111,9 @@ def validate_checkpoint(path, expected, max_iter, require_final=True):
         errors.append('missing non-spectral classifier weight')
     anchor_key='roi_heads.box_predictor.anchor_loss.anchors'
     anchors=model.get(anchor_key)
-    if anchors is None:
+    if expected['anchor_enabled'] and anchors is None:
         errors.append('missing anchor matrix')
-    else:
+    elif anchors is not None:
         d=anchors.shape[0]; val=expected['anchor_value']
         target=torch.diag(torch.full((d,),float(val)))
         target=torch.where(target!=0,target,torch.tensor(-float(val)))
