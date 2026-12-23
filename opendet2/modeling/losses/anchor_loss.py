@@ -102,7 +102,7 @@ class AnchorwCrossEntropyLoss(nn.Module):
                  class_weight=None,
                  loss_weight=1.0, anchor_weight=1.0, num_classes=20,
                  num_known_classes=20, class_specific=False,
-                 anchor_value=5.0, centered=False):
+                 anchor_value=5.0, centered=False, project_logits=False):
 
         super(AnchorwCrossEntropyLoss, self).__init__()
 
@@ -122,6 +122,9 @@ class AnchorwCrossEntropyLoss(nn.Module):
         self.class_specific = class_specific
         self.anchor_value = float(anchor_value)
         self.centered = bool(centered)
+        self.project_logits = bool(project_logits)
+        if self.project_logits and not (self.centered and self.class_specific):
+            raise ValueError("Projected CWA requires centered, class-specific anchors")
 
         self.register_buffer(
             'anchors', set_anchors(num_classes, self.anchor_value, self.centered))
@@ -193,7 +196,12 @@ class AnchorwCrossEntropyLoss(nn.Module):
         # ground cost. Computing it directly avoids materialising n*m separate
         # one-point measures, which is especially important for RetinaNet's
         # much larger dense-anchor batches.
-        dist = torch.cdist(logits, self.anchors, p=2)
+        anchors = self.anchors
+        if self.project_logits:
+            # Apply P on the score axis only. Do not mutate detector logits or buffers.
+            logits = logits - logits.mean(dim=-1, keepdim=True)
+            anchors = anchors - anchors.mean(dim=-1, keepdim=True)
+        dist = torch.cdist(logits, anchors, p=2)
         return dist[:, :self.num_classes]
 
     def euclideanDistance(self, logits):

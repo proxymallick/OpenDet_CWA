@@ -282,6 +282,7 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
         anchor_weight=0.00017,
         anchor_value=5.0,
         anchor_centered=False,
+        anchor_project_logits=False,
 
         **kargs
     ):
@@ -310,6 +311,7 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
             class_specific=anchor_class_specific,
             anchor_value=anchor_value,
             centered=anchor_centered,
+            project_logits=anchor_project_logits,
         )
         self.ic_loss_out_dim = ic_loss_out_dim
         self.ic_loss_queue_size = ic_loss_queue_size
@@ -352,6 +354,7 @@ class OpenDetFastRCNNOutputLayers(CosineFastRCNNOutputLayers):
             "anchor_weight": cfg.ANCHORLOSS.WEIGHT,
             "anchor_value": cfg.ANCHORLOSS.VALUE,
             "anchor_centered": cfg.ANCHORLOSS.CENTERED,
+            "anchor_project_logits": cfg.ANCHORLOSS.PROJECT_LOGITS,
 
         })
         return ret

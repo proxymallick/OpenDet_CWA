@@ -47,6 +47,7 @@ def add_opendet_config(cfg):
     _C.ANCHORLOSS.WEIGHT = 0.00017
     _C.ANCHORLOSS.VALUE = 5.0
     _C.ANCHORLOSS.CENTERED = False
+    _C.ANCHORLOSS.PROJECT_LOGITS = False
 
     # swin transformer
     _C.MODEL.SWINT = CN()
